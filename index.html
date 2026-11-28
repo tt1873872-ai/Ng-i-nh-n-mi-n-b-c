@@ -1,0 +1,570 @@
+import pygame
+import math
+import random
+import sys
+
+# ================= CẤU HÌNH =================
+pygame.init()
+info = pygame.display.Info()
+WIDTH, HEIGHT = info.current_w, info.current_h
+screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.FULLSCREEN)
+clock = pygame.time.Clock()
+
+# Màu sắc
+FLAG_RED = (218, 37, 29)
+FLAG_YELLOW = (255, 255, 0)
+WHITE = (255, 255, 255)
+BLACK = (0, 0, 0)
+DARK_GRAY = (50, 50, 70)
+GROUND_COLOR = (60, 90, 60)
+
+# Vật lý
+GRAVITY = 0.6
+DAMPING = 0.99
+MAX_ROPE = 1200
+
+# Các vùng đất
+PROVINCES = [
+    {"name": "HÀ NỘI", "color": (255, 180, 100), "type": "city"},
+    {"name": "RỪNG SƠN ĐOÒNG", "color": (34, 139, 34), "type": "forest"},
+    {"name": "PHÚ THỌ", "color": (150, 200, 255), "type": "mountain"},
+    {"name": "TP. HỒ CHÍ MINH", "color": (255, 150, 100), "type": "city"},
+    {"name": "ĐÀ NẴNG", "color": (200, 180, 220), "type": "city"}
+]
+ZONE_WIDTH = 4000
+
+# ================= LỚP NHÂN VẬT =================
+class NguoiNhen:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+        self.vx = 0
+        self.vy = 0
+        self.anchored = False
+        self.anchor_x = 0
+        self.anchor_y = 0
+        self.rope_len = 0
+        self.radius = 20
+        self.on_ground = False
+        self.on_roof = False
+
+    def update(self):
+        self.vy += GRAVITY
+        if self.anchored:
+            dx = self.x - self.anchor_x
+            dy = self.y - self.anchor_y
+            dist = math.hypot(dx, dy)
+            if dist > self.rope_len:
+                nx, ny = dx / dist, dy / dist
+                pull = (dist - self.rope_len) * 0.4
+                self.vx -= nx * pull
+                self.vy -= ny * pull
+
+        self.vx *= DAMPING
+        self.vy *= DAMPING
+        self.x += self.vx
+        self.y += self.vy
+
+    def shoot_web(self, tx, ty, cam_x):
+        world_tx = tx + cam_x
+        dist = math.hypot(world_tx - self.x, ty - self.y)
+        if dist <= MAX_ROPE:
+            self.anchor_x = world_tx
+            self.anchor_y = ty
+            self.rope_len = dist * 0.9
+            self.anchored = True
+            self.on_ground = False
+            self.on_roof = False
+
+    def release(self):
+        self.anchored = False
+
+    def draw(self, surf, cam_x):
+        draw_x = int(self.x - cam_x)
+        draw_y = int(self.y)
+        
+        if self.anchored:
+            anchor_draw_x = int(self.anchor_x - cam_x)
+            pygame.draw.line(surf, WHITE, (draw_x, draw_y), (anchor_draw_x, int(self.anchor_y)), 3)
+        
+        flag_rect = pygame.Rect(draw_x - self.radius, draw_y - self.radius + 5, self.radius*2, self.radius*2 - 10)
+        pygame.draw.rect(surf, FLAG_RED, flag_rect, border_radius=4)
+        pygame.draw.rect(surf, (150, 20, 20), flag_rect, 2, border_radius=4)
+        
+        star_points = []
+        r_outer = self.radius - 6
+        r_inner = r_outer * 0.4
+        for i in range(10):
+            angle = -math.pi/2 + i * math.pi/5
+            r = r_outer if i % 2 == 0 else r_inner
+            star_points.append((draw_x + math.cos(angle) * r, draw_y + math.sin(angle) * r))
+        pygame.draw.polygon(surf, FLAG_YELLOW, star_points)
+
+# ================= LỚP CÔNG TRÌNH =================
+class ToaNha:
+    def __init__(self, x, w, h, b_type, color):
+        self.x = x
+        self.w = w
+        self.h = h
+        self.type = b_type
+        self.color = color
+        self.top = HEIGHT - h - 40
+
+    def draw(self, surf, cam_x, font_school):
+        screen_x = self.x - cam_x
+        if -self.w < screen_x < WIDTH:
+            rect = pygame.Rect(screen_x, self.top, self.w, self.h)
+            
+            if self.type == "nui_da":
+                pygame.draw.polygon(surf, (60, 100, 60), [
+                    (screen_x, HEIGHT - 40), (screen_x + self.w * 0.2, self.top + self.h * 0.3),
+                    (screen_x + self.w * 0.4, self.top), (screen_x + self.w * 0.6, self.top + self.h * 0.2),
+                    (screen_x + self.w * 0.8, self.top + self.h * 0.1), (screen_x + self.w, HEIGHT - 40)
+                ])
+                
+            elif self.type == "cay_rung":
+                pygame.draw.rect(surf, (100, 70, 40), (screen_x + self.w/2 - 10, self.top, 20, self.h))
+                pygame.draw.circle(surf, (30, 150, 30), (int(screen_x + self.w/2), int(self.top)), int(self.w/2))
+                
+            elif self.type == "cua_hang":
+                pygame.draw.rect(surf, (40, 40, 40), rect)
+                pygame.draw.ellipse(surf, BLACK, (screen_x + 10, self.top + 10, self.w - 20, self.h))
+                for i in range(5):
+                    tx = screen_x + 20 + i * (self.w - 40) // 4
+                    pygame.draw.polygon(surf, (80, 80, 80), [(tx, self.top + 10), (tx - 10, self.top + 60), (tx + 10, self.top + 60)])
+                
+            elif self.type == "truong_hoc":
+                bldg_w = self.w * 0.8
+                bldg_h = self.h * 0.8
+                bldg_x = screen_x + self.w * 0.2
+                bldg_y = self.top + self.h - bldg_h
+                
+                pygame.draw.rect(surf, (255, 250, 220), (bldg_x, bldg_y, bldg_w, bldg_h))
+                pygame.draw.rect(surf, DARK_GRAY, (bldg_x, bldg_y, bldg_w, bldg_h), 2)
+                pygame.draw.polygon(surf, (200, 50, 50), [
+                    (bldg_x - 10, bldg_y), (bldg_x + bldg_w + 10, bldg_y), (bldg_x + bldg_w / 2, bldg_y - self.h * 0.15)
+                ])
+                
+                for row in range(2):
+                    for col in range(4):
+                        wx = bldg_x + (bldg_w / 5) * (col + 0.5)
+                        wy = bldg_y + (bldg_h / 4) * (row * 1.5 + 0.5)
+                        pygame.draw.rect(surf, (100, 180, 255), (wx, wy, (bldg_w / 5) * 0.6, (bldg_h / 4) * 0.6))
+                
+                door_w = bldg_w / 6
+                door_h = bldg_h / 3
+                pygame.draw.rect(surf, (139, 69, 19), (bldg_x + (bldg_w - door_w) / 2, bldg_y + bldg_h - door_h, door_w, door_h))
+                
+                sign_w = bldg_w * 0.8
+                sign_h = 20
+                sign_x = bldg_x + (bldg_w - sign_w) / 2
+                sign_y = bldg_y - self.h * 0.15 - 25
+                
+                pygame.draw.rect(surf, WHITE, (sign_x, sign_y, sign_w, sign_h))
+                pygame.draw.rect(surf, (200, 0, 0), (sign_x, sign_y, sign_w, sign_h), 2)
+                
+                text = font_school.render("TRƯỜNG PTDTBT THCS THU CÚC 1", True, (200, 0, 0))
+                if text.get_width() > sign_w - 10:
+                    scale = (sign_w - 10) / text.get_width()
+                    text = pygame.transform.scale(text, (int(text.get_width() * scale), int(text.get_height() * scale)))
+                surf.blit(text, (sign_x + (sign_w - text.get_width()) / 2, sign_y + (sign_h - text.get_height()) / 2))
+                
+                flag_pole_x = screen_x + self.w * 0.1
+                pygame.draw.line(surf, (150, 150, 150), (flag_pole_x, self.top + self.h * 0.4), (flag_pole_x, bldg_y + bldg_h), 3)
+                pygame.draw.polygon(surf, FLAG_RED, [(flag_pole_x, self.top + self.h * 0.4), (flag_pole_x + 15, self.top + self.h * 0.4 + 4), (flag_pole_x, self.top + self.h * 0.4 + 8)])
+
+            elif self.type == "landmark":
+                pygame.draw.rect(surf, self.color, rect)
+                pygame.draw.polygon(surf, (150, 200, 230), [
+                    (screen_x, self.top + 50), (screen_x + self.w, self.top + 50),
+                    (screen_x + self.w, self.top), (screen_x + self.w/2, self.top - 100), (screen_x, self.top)
+                ])
+                pygame.draw.rect(surf, DARK_GRAY, rect, 2)
+                for wy in range(self.top + 20, self.top + self.h - 20, 30):
+                    pygame.draw.rect(surf, (180, 220, 255), (screen_x + 10, wy, self.w - 20, 15))
+                    
+            elif self.type == "bitexco":
+                pygame.draw.rect(surf, self.color, rect)
+                pygame.draw.rect(surf, DARK_GRAY, rect, 2)
+                pygame.draw.rect(surf, (60, 80, 100), (screen_x + self.w - 10, self.top + 50, 30, 15))
+                for wy in range(self.top + 80, self.top + self.h - 20, 30):
+                    pygame.draw.rect(surf, (200, 230, 255), (screen_x + 15, wy, self.w - 30, 10))
+                    
+            elif self.type == "nha_tho":
+                pygame.draw.rect(surf, (200, 200, 180), rect)
+                pygame.draw.rect(surf, DARK_GRAY, rect, 2)
+                pygame.draw.polygon(surf, (180, 50, 50), [
+                    (screen_x - 10, self.top), (screen_x + self.w + 10, self.top), (screen_x + self.w/2, self.top - 80)
+                ])
+                for wx in range(int(screen_x) + 20, int(screen_x) + self.w - 20, 30):
+                    pygame.draw.rect(surf, (100, 150, 200), (wx, self.top + 30, 20, 40), border_radius=10)
+                    
+            elif self.type == "cho":
+                pygame.draw.rect(surf, self.color, rect)
+                pygame.draw.rect(surf, DARK_GRAY, rect, 2)
+                pygame.draw.polygon(surf, (180, 50, 50), [
+                    (screen_x, self.top), (screen_x + self.w, self.top), (screen_x + self.w/2, self.top - 40)
+                ])
+                pygame.draw.rect(surf, (200, 180, 100), (screen_x + self.w/2 - 15, self.top - 100, 30, 60))
+                pygame.draw.circle(surf, WHITE, (screen_x + self.w/2, self.top - 70), 10)
+                
+            else:
+                pygame.draw.rect(surf, self.color, rect)
+                pygame.draw.rect(surf, DARK_GRAY, rect, 2)
+                for wx in range(int(screen_x) + 10, int(screen_x) + self.w - 10, 25):
+                    for wy in range(self.top + 15, self.top + self.h - 15, 35):
+                        pygame.draw.rect(surf, (255, 230, 150), (wx, wy, 10, 15))
+
+# ================= HÀM VẼ =================
+def get_sky_surface(color, w, h):
+    surf = pygame.Surface((w, h))
+    surf.fill(color)
+    pygame.draw.circle(surf, (255, 255, 200), (w - 150, 150), 60)
+    for _ in range(5):
+        cx = random.randint(0, w)
+        cy = random.randint(50, 200)
+        pygame.draw.ellipse(surf, WHITE, (cx, cy, 80, 30))
+        pygame.draw.ellipse(surf, WHITE, (cx + 20, cy - 10, 60, 30))
+    return surf
+
+def draw_button(surf, text, x, y, w, h, color, font):
+    rect = pygame.Rect(x, y, w, h)
+    pygame.draw.rect(surf, color, rect, border_radius=10)
+    pygame.draw.rect(surf, WHITE, rect, 2, border_radius=10)
+    txt = font.render(text, True, WHITE)
+    surf.blit(txt, (x + w//2 - txt.get_width()//2, y + h//2 - txt.get_height()//2))
+
+def check_hit_building(tx, ty, buildings, cam_x):
+    world_tx = tx + cam_x
+    for b in buildings:
+        if b.x - 20 <= world_tx <= b.x + b.w + 20 and b.top - 20 <= ty <= b.top + b.h:
+            return True
+    if ty >= HEIGHT - 40:
+        return True
+    return False
+
+# ================= HÀM CHÍNH =================
+def main():
+    global WIDTH, HEIGHT
+    
+    font_small = pygame.font.SysFont("arial", 20, bold=True)
+    font_med = pygame.font.SysFont("arial", 30, bold=True)
+    font_big = pygame.font.SysFont("arial", 50, bold=True)
+    font_title = pygame.font.SysFont("arial", 65, bold=True)
+    font_author = pygame.font.SysFont("arial", 22, bold=False)
+    font_school = pygame.font.SysFont("arial", 14, bold=True)
+    font_province = pygame.font.SysFont("arial", 40, bold=True)
+    font_credits = pygame.font.SysFont("arial", 40, bold=True)
+
+    state = "ROTATE"  
+    player = None
+    buildings = []
+    score = 0
+    highest_x = 0
+    touch_active = False
+    cam_x = 0
+    current_province_idx = 0
+    current_sky = None
+    
+    show_choice = False
+    choice_made = False
+    credits_y = HEIGHT
+    loading_start_time = 0
+
+    loading_tips = [
+        "Mẹo: Chạm giữ vào toà nhà/núi để bắn tơ.",
+        "Mẹo: Vượt qua dãy núi đá Phú Thọ!",
+        "Mẹo: Sơn Đoòng đang chờ bạn khám phá...",
+        "Mẹo: Tác giả đang học lớp 6B đó!",
+        "Mẹo: Đứng trên đất và chạm để nhảy lên.",
+        "Mẹo: Nhấn || để tạm dừng về Menu."
+    ]
+
+    def update_sky():
+        nonlocal current_sky
+        current_sky = get_sky_surface(PROVINCES[current_province_idx]["color"], WIDTH, HEIGHT)
+
+    def get_province_idx(x_pos):
+        return int(x_pos // ZONE_WIDTH) % len(PROVINCES)
+
+    def spawn_building(start_x, force_type=None):
+        b_type = "thuong"
+        zone_idx = get_province_idx(start_x)
+        zone_type = PROVINCES[zone_idx]["type"]
+        is_new_zone = (start_x % ZONE_WIDTH) < 500 
+        
+        if force_type:
+            b_type = force_type
+        elif zone_type == "forest":
+            b_type = "cay_rung" if random.random() < 0.8 else "cua_hang"
+        elif is_new_zone and (start_x % ZONE_WIDTH) > 100:
+            b_type = "truong_hoc"
+        elif zone_type == "mountain":
+            b_type = "nui_da" if random.random() < 0.85 else "thuong"
+        else:
+            b_type = random.choice(["landmark", "bitexco", "nha_tho", "cho", "thuong"])
+            
+        if b_type == "landmark":
+            w, h = 120, int(HEIGHT*0.9)
+            color = (100, 150, 200)
+        elif b_type == "bitexco":
+            w, h = 90, int(HEIGHT*0.8)
+            color = (80, 120, 160)
+        elif b_type == "nha_tho":
+            w, h = 160, int(HEIGHT*0.4)
+            color = (200, 100, 80)
+        elif b_type == "cho":
+            w, h = 180, int(HEIGHT*0.35)
+            color = (220, 180, 100)
+        elif b_type == "truong_hoc":
+            w, h = 280, int(HEIGHT*0.45)
+            color = (255, 250, 220)
+        elif b_type == "nui_da":
+            w, h = random.randint(250, 400), random.randint(int(HEIGHT*0.6), int(HEIGHT*0.9))
+            color = (60, 100, 60)
+        elif b_type == "cay_rung":
+            w, h = random.randint(100, 200), random.randint(int(HEIGHT*0.5), int(HEIGHT*0.8))
+            color = (30, 100, 30)
+        elif b_type == "cua_hang":
+            w, h = 400, int(HEIGHT*0.7)
+            color = (40, 40, 40)
+        else:
+            w = random.randint(100, 150)
+            h = random.randint(int(HEIGHT*0.3), int(HEIGHT*0.6))
+            color = random.choice([(90,90,140), (120,100,150), (100,120,160), (140,110,130)])
+            
+        return ToaNha(start_x, w, h, b_type, color)
+
+    def reset_game():
+        nonlocal player, buildings, score, highest_x, touch_active, cam_x
+        nonlocal show_choice, choice_made, credits_y
+        player = NguoiNhen(150, HEIGHT // 3)
+        buildings = []
+        show_choice = False
+        choice_made = False
+        credits_y = HEIGHT
+        
+        bx = -50
+        buildings.append(spawn_building(bx, "truong_hoc"))
+        bx += 300
+        while bx < WIDTH + 1000:
+            buildings.append(spawn_building(bx))
+            bx += buildings[-1].w + random.randint(80, 150)
+        score = 0
+        highest_x = player.x
+        touch_active = False
+        cam_x = 0
+
+    update_sky()
+    running = True
+    
+    while running:
+        info = pygame.display.Info()
+        new_w, new_h = info.current_w, info.current_h
+        if new_w != WIDTH or new_h != HEIGHT:
+            WIDTH, HEIGHT = new_w, new_h
+            screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.FULLSCREEN)
+            update_sky()
+
+        if WIDTH < HEIGHT:
+            state = "ROTATE"
+        elif state == "ROTATE":
+            state = "MENU"
+
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT:
+                running = False
+            elif e.type in (pygame.MOUSEBUTTONDOWN, pygame.FINGERDOWN):
+                tx = e.pos[0] if e.type == pygame.MOUSEBUTTONDOWN else e.x * WIDTH
+                ty = e.pos[1] if e.type == pygame.MOUSEBUTTONDOWN else e.y * HEIGHT
+
+                if state == "MENU":
+                    if WIDTH//2 - 150 < tx < WIDTH//2 + 150 and HEIGHT//2 - 40 < ty < HEIGHT//2 + 40:
+                        reset_game()
+                        state = "LOADING"
+                        loading_start_time = pygame.time.get_ticks()
+                    elif WIDTH//2 - 150 < tx < WIDTH//2 + 150 and HEIGHT//2 + 70 < ty < HEIGHT//2 + 150:
+                        state = "GUIDE"
+                elif state == "GUIDE":
+                    state = "MENU"
+                elif state == "PLAY":
+                    if show_choice:
+                        if WIDTH//2 - 250 < tx < WIDTH//2 - 50 and HEIGHT//2 + 50 < ty < HEIGHT//2 + 130:
+                            show_choice = False
+                            choice_made = True
+                        elif WIDTH//2 + 50 < tx < WIDTH//2 + 250 and HEIGHT//2 + 50 < ty < HEIGHT//2 + 130:
+                            state = "CREDITS"
+                            credits_y = HEIGHT
+                        continue
+
+                    if WIDTH - 80 < tx < WIDTH - 20 and 20 < ty < 80:
+                        state = "MENU"
+                        continue
+                    if player.on_ground or player.on_roof:
+                        player.vy = -15
+                        player.on_ground = False
+                        player.on_roof = False
+                    if check_hit_building(tx, ty, buildings, cam_x):
+                        player.shoot_web(tx, ty, cam_x)
+                        touch_active = True
+                elif state == "GAMEOVER":
+                    reset_game()
+                    state = "LOADING"
+                    loading_start_time = pygame.time.get_ticks()
+            elif e.type in (pygame.MOUSEBUTTONUP, pygame.FINGERUP):
+                if state == "PLAY" and not show_choice:
+                    player.release()
+                    touch_active = False
+
+        if state == "LOADING":
+            elapsed = pygame.time.get_ticks() - loading_start_time
+            if elapsed >= 3000:
+                state = "PLAY"
+
+        if state == "PLAY" and not show_choice:
+            player.update()
+            player.on_ground = False
+            player.on_roof = False
+            for b in buildings:
+                if b.x - 50 < player.x < b.x + b.w + 50:
+                    if b.top <= player.y + player.radius <= b.top + 15 and player.vy >= 0:
+                        player.y = b.top - player.radius
+                        player.vy = 0
+                        player.vx *= 0.95
+                        player.on_roof = True
+                    elif b.type in ("nha_tho", "cho", "nui_da", "cay_rung") and b.top - 40 < player.y < b.top:
+                        player.y = b.top - player.radius
+                        player.vy = 0
+                        player.vx *= 0.95
+                        player.on_roof = True
+            if player.y >= HEIGHT - 40 - player.radius:
+                player.y = HEIGHT - 40 - player.radius
+                player.vy = 0
+                player.vx *= 0.95
+                player.on_ground = True
+            if player.x > highest_x:
+                highest_x = player.x
+                score = max(score, int(highest_x / 10))
+                
+            new_prov_idx = get_province_idx(player.x)
+            if new_prov_idx != current_province_idx:
+                current_province_idx = new_prov_idx
+                update_sky()
+                
+            if current_province_idx == 1 and not choice_made:
+                zone_start = current_province_idx * ZONE_WIDTH
+                mid_point = zone_start + ZONE_WIDTH // 2
+                if player.x >= mid_point:
+                    show_choice = True
+                    player.release()
+
+            target_cam_x = player.x - WIDTH // 3
+            cam_x += (target_cam_x - cam_x) * 0.1
+            last_b = buildings[-1]
+            if last_b.x < cam_x + WIDTH + 600:
+                buildings.append(spawn_building(last_b.x + last_b.w + random.randint(80, 150)))
+            if buildings[0].x + buildings[0].w < cam_x - 200:
+                buildings.pop(0)
+
+        if state == "ROTATE":
+            screen.fill(BLACK)
+            txt1 = font_big.render("HÃY XOAY NGANG", True, FLAG_YELLOW)
+            txt2 = font_med.render("Để chơi game", True, WHITE)
+            screen.blit(txt1, (WIDTH//2 - txt1.get_width()//2, HEIGHT//2 - 60))
+            screen.blit(txt2, (WIDTH//2 - txt2.get_width()//2, HEIGHT//2 + 20))
+        elif state == "LOADING":
+            screen.fill((20, 20, 30))
+            screen.blit(font_big.render("ĐANG TẢI...", True, FLAG_YELLOW), (WIDTH//2 - 100, HEIGHT//2 - 150))
+            screen.blit(font_small.render("Tác giả: Hà Trường Trinh", True, WHITE), (WIDTH//2 - 100, HEIGHT//2 - 80))
+            screen.blit(font_small.render("Lớp 6B - Trường PTDTBT THCS Thu Cúc 1", True, (200, 200, 100)), (WIDTH//2 - 180, HEIGHT//2 - 50))
+            
+            bar_w = WIDTH * 0.6
+            bar_x = WIDTH//2 - bar_w//2
+            bar_y = HEIGHT//2 + 10
+            progress = min(1.0, elapsed / 3000)
+            
+            pygame.draw.rect(screen, DARK_GRAY, (bar_x, bar_y, bar_w, 30), border_radius=15)
+            if progress > 0:
+                pygame.draw.rect(screen, FLAG_RED, (bar_x, bar_y, bar_w * progress, 30), border_radius=15)
+            pygame.draw.rect(screen, WHITE, (bar_x, bar_y, bar_w, 30), 3, border_radius=15)
+            
+            tip_index = int((elapsed / 1000)) % len(loading_tips)
+            tip_text = font_small.render(loading_tips[tip_index], True, WHITE)
+            screen.blit(tip_text, (WIDTH//2 - tip_text.get_width()//2, HEIGHT//2 + 60))
+        elif state == "MENU":
+            screen.blit(current_sky, (0, 0))
+            overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 120))
+            screen.blit(overlay, (0, 0))
+            title = font_title.render("NGƯỜI NHỆN", True, FLAG_RED)
+            subtitle = font_title.render("MIỀN BẮC", True, FLAG_YELLOW)
+            screen.blit(title, (WIDTH//2 - title.get_width()//2, HEIGHT//2 - 230))
+            screen.blit(subtitle, (WIDTH//2 - subtitle.get_width()//2, HEIGHT//2 - 150))
+            draw_button(screen, "BẮT ĐẦU", WIDTH//2 - 150, HEIGHT//2 - 50, 300, 80, (46, 204, 113), font_med)
+            draw_button(screen, "HƯỚNG DẪN", WIDTH//2 - 150, HEIGHT//2 + 60, 300, 80, (52, 152, 219), font_med)
+            screen.blit(font_author.render("Tác giả: Hà Trường Trinh", True, WHITE), (WIDTH - 280, HEIGHT - 70))
+            screen.blit(font_author.render("Lớp 6B - PTDTBT THCS Thu Cúc 1", True, (200, 200, 100)), (WIDTH - 350, HEIGHT - 40))
+        elif state == "GUIDE":
+            screen.fill(BLACK)
+            guide_texts = [
+                "HƯỚNG DẪN CHƠI:",
+                "- Chạm giữ vào TOÀ NHÀ/NÚI/CÂY để bắn tơ.",
+                "- Thả tay để buông dây.",
+                "- Sẽ có sự lựa chọn sinh tử ở Sơn Đoòng.",
+                "- Vượt qua dãy núi Phú Thọ nhé!",
+                "",
+                "Chạm để quay lại Menu"
+            ]
+            for i, line in enumerate(guide_texts):
+                color = FLAG_YELLOW if i == 0 else WHITE
+                f = font_med if i == 0 else font_small
+                t = f.render(line, True, color)
+                screen.blit(t, (WIDTH//2 - t.get_width()//2, HEIGHT//2 - 150 + i*45))
+        elif state == "PLAY":
+            screen.blit(current_sky, (0, 0))
+            for b in buildings:
+                b.draw(screen, cam_x, font_school)
+            pygame.draw.rect(screen, GROUND_COLOR, (0, HEIGHT-40, WIDTH, 40))
+            player.draw(screen, cam_x)
+            screen.blit(font_med.render(f"Điểm: {score}", True, WHITE), (20, 20))
+            prov_text = font_province.render(PROVINCES[current_province_idx]["name"], True, (255, 255, 255))
+            prov_text.set_alpha(100)
+            screen.blit(prov_text, (WIDTH - prov_text.get_width() - 100, 20))
+            draw_button(screen, "||", WIDTH - 80, 20, 60, 60, (200, 50, 50), font_med)
+            
+            if show_choice:
+                overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+                overlay.fill((0,0,0,200))
+                screen.blit(overlay, (0,0))
+                t = font_big.render("BẠN ĐÃ ĐẾN GIỮA HANG SƠN ĐOÒNG", True, FLAG_YELLOW)
+                screen.blit(t, (WIDTH//2 - t.get_width()//2, HEIGHT//2 - 100))
+                
+                draw_button(screen, "TRỐN THOÁT", WIDTH//2 - 250, HEIGHT//2 + 50, 200, 80, (46, 204, 113), font_med)
+                draw_button(screen, "ĐI VÀO HANG", WIDTH//2 + 50, HEIGHT//2 + 50, 200, 80, (200, 50, 50), font_med)
+                
+        elif state == "CREDITS":
+            screen.fill(BLACK)
+            credits_text = [
+                "ĐẠO DIỄN & LẬP TRÌNH", "HÀ TRƯỜNG TRINH", "",
+                "NGƯỜI VIẾT CODE", "DEEP SEEK", "",
+                "BẠN ĐÃ ĐI VÀO SÂU TRONG HANG", "VÀ KHÔNG BAO GIỜ TRỞ LẠI...", "",
+                "CẢM ƠN BẠN ĐÃ TRẢI NGHIỆM!", "", "Lớp 6B - THCS Thu Cúc 1"
+            ]
+            credits_y -= 1 
+            for i, line in enumerate(credits_text):
+                color = FLAG_YELLOW if i in (1, 4) else WHITE
+                f = font_credits if i in (1, 4) else font_med
+                txt = f.render(line, True, color)
+                screen.blit(txt, (WIDTH//2 - txt.get_width()//2, credits_y + i * 60))
+                
+            if credits_y < -len(credits_text) * 60:
+                credits_y = HEIGHT
+
+        pygame.display.flip()
+        clock.tick(60)
+
+    pygame.quit()
+    sys.exit()
+
+if __name__ == "__main__":
+    main()
